@@ -15,7 +15,8 @@ from fortigate_mcp.client import DeviceRegistry, FortiGateClient, FortiOSError
 from fortigate_mcp.config import Config, DeviceConfig
 from fortigate_mcp.tools import plan as plan_tool
 
-KEYS = {"firewall/policy": "policyid", "router/static": "seq-num", "system.dhcp/server": "id"}
+KEYS = {"firewall/policy": "policyid", "router/static": "seq-num", "system.dhcp/server": "id",
+        "webfilter/urlfilter": "id", "dnsfilter/domain-filter": "id"}
 
 
 class FakeFortiGate:
@@ -71,7 +72,8 @@ class FakeFortiGate:
                     "name": key, "type": "tunnel", "ip": "0.0.0.0 0.0.0.0",
                     "remote-ip": "0.0.0.0 0.0.0.0", "allowaccess": ""}
         elif request.method == "PUT":
-            rows[key].update(body)
+            for k, v in body.items():
+                rows[key][k] = {**rows[key].get(k, {}), **v} if isinstance(v, dict) else v
         else:
             del rows[key]
             if table == "vpn.ipsec/phase1-interface":
@@ -193,6 +195,54 @@ def test_full_cycle(lab, monkeypatch, capsys):
 
     terminal(monkeypatch, "--undo", plan["id"])
     assert {t: r for t, r in fake.db.items() if r} == before
+
+
+FILTERS = """
+config webfilter urlfilter
+    edit 10
+        set name "LAB-URL"
+        config entries
+            edit 1
+                set url "example.net"
+                set type wildcard
+                set action block
+            next
+        end
+    next
+end
+config webfilter profile
+    edit "LAB-WEB"
+        set feature-set flow
+        config web
+            set urlfilter-table 10
+        end
+        config ftgd-wf
+            set options error-allow ftgd-disable
+        end
+    next
+end
+"""
+
+
+def test_filters_without_licence(lab, monkeypatch):
+    config, fake = lab
+    before = {"name": "LAB-WEB", "feature-set": "flow", "web": {"urlfilter-table": 0, "safe-search": ""},
+              "ftgd-wf": {"options": "ftgd-disable", "filters": [{"id": 1}]}}
+    fake.db["webfilter/profile"] = {"LAB-WEB": copy.deepcopy(before)}
+    plan = make(config, FILTERS)
+    assert plan["ops"][1]["fields"] == {
+        "web": {"urlfilter-table": 10}, "ftgd-wf": {"options": "error-allow ftgd-disable"}}
+    terminal(monkeypatch, plan["id"])
+    assert make(config, FILTERS.replace("error-allow ftgd-disable", "ftgd-disable error-allow"))["ops"] == []
+    terminal(monkeypatch, "--undo", plan["id"])
+    after = fake.db["webfilter/profile"]["LAB-WEB"]
+    assert after["web"]["urlfilter-table"] == 0 and after["ftgd-wf"]["options"] == "ftgd-disable"
+    assert not fake.db["webfilter/urlfilter"]
+
+
+def test_nested_block_rules():
+    with pytest.raises(cli_parser.CLIError, match="not used inside"):
+        cli_parser.parse("config webfilter profile\nedit A\nconfig web\nedit 1\nend\nnext\nend")
 
 
 def test_plan_uses_read_token_and_apply_the_write_one(lab, monkeypatch):

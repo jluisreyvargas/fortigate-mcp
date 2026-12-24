@@ -60,6 +60,10 @@ def norm(path: str, name: str, value: Any) -> Any:
         return sorted(rows, key=lambda r: dict(r).get(child.key, ""))
     if name in table.lists:
         return sorted(str(v.get("name", v) if isinstance(v, dict) else v) for v in value or [])
+    if name in table.objects:
+        sub = table.objects[name]
+        return {k: sorted(str(v or "").split()) if k in sub.unordered else str(v)
+                for k, v in (value or {}).items()}
     if name in table.unordered:
         return sorted(str(value or "").split())
     return str(value if value is not None else "")
@@ -75,13 +79,19 @@ def differs(path: str, name: str, wanted: Any, current: dict) -> bool:
             or any(str(have[str(r[key])].get(k, "")) != str(v) for k, v in r.items())
             for r in wanted
         )
+    if name in BY_PATH[path].objects:
+        # Compare only what was asked: FortiOS fills in the rest of the block.
+        have = norm(path, name, {k: (current.get(name) or {}).get(k, "") for k in wanted})
+        return have != norm(path, name, wanted)
     return norm(path, name, wanted) != norm(path, name, current.get(name))
 
 
-def restorable(path: str, name: str, value: Any) -> Any:
+def restorable(path: str, name: str, value: Any, wanted: Any = None) -> Any:
     """Current value in the form a PUT accepts (no bookkeeping keys)."""
     if name in BY_PATH[path].lists:
         return [{"name": v["name"]} for v in value or [] if isinstance(v, dict) and "name" in v]
+    if name in BY_PATH[path].objects:
+        return {k: v for k, v in (value or {}).items() if k in (wanted or {})}
     if isinstance(value, list):
         return [{k: x for k, x in v.items() if k != "q_origin_key"} if isinstance(v, dict) else v
                 for v in value]
@@ -234,7 +244,7 @@ async def make_plan(client: FortiGateClient, config: Config, cli: str) -> dict[s
             unchanged.append(c.label)
             continue
         ops.append({"action": "update", "path": c.path, "keyname": c.key, "key": key,
-                    "fields": changed, "before": {k: restorable(c.path, k, current.get(k)) for k in changed
+                    "fields": changed, "before": {k: restorable(c.path, k, current.get(k), changed[k]) for k in changed
                                                   if k in current and not is_secret(c.path, k)},
                     "created_by_tunnel": False})
         unknown = [k for k in changed if k not in current and not is_secret(c.path, k)]
@@ -271,6 +281,8 @@ def load_plan(config: Config, plan_id: str) -> dict:
 
 
 def show(value: Any) -> str:
+    if isinstance(value, dict):
+        return " ".join(f"{k}={v}" for k, v in value.items()) or "(empty)"
     if isinstance(value, list):
         parts = []
         for v in value:
@@ -325,7 +337,7 @@ async def apply_plan(client: FortiGateClient, config: Config, plan: dict,
             current = await read(client, op["path"], op["key"])
             if current is None:
                 raise PlanError(f"{op_label(op)} was not created by its tunnel")
-            entry["before"] = {k: restorable(op["path"], k, current.get(k))
+            entry["before"] = {k: restorable(op["path"], k, current.get(k), body[k])
                                for k in body if k in current}
 
         # Written before the request: if the answer is lost, undo still knows.

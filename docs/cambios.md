@@ -41,7 +41,8 @@ Para bloques largos usa `--file`: es más fiable que hacer que un modelo pequeñ
 ## Qué se puede cambiar
 
 Solo `set` sobre objetos nuevos o existentes de: direcciones y grupos, servicios, políticas,
-interfaces VLAN, DHCP, rutas estáticas, IPsec (fases 1 y 2) y usuarios, grupos y pares de VPN.
+interfaces VLAN, DHCP, rutas estáticas, filtros web y DNS (listas propias y perfiles), IPsec
+(fases 1 y 2) y usuarios, grupos y pares de VPN.
 
 Todo lo demás se rechaza y se hace en la consola: `system global`, administradores,
 certificados, contraseñas de sistema, `delete`, `purge`, `move`…

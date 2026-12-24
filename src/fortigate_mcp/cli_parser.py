@@ -23,12 +23,15 @@ class Table:
     ints: frozenset[str] = frozenset()
     unordered: frozenset[str] = frozenset()  # word lists where order is irrelevant
     secrets: frozenset[str] = frozenset()
-    children: dict[str, "Table"] = field(default_factory=dict)
+    children: dict[str, "Table"] = field(default_factory=dict)  # sub-tables, with `edit`
+    objects: dict[str, "Table"] = field(default_factory=dict)   # single sub-blocks
 
 
-def _t(path: str, key: str = "name", *, lists="", ints="", unordered="", secrets="", children=None):
+def _t(path: str, key: str = "name", *, lists="", ints="", unordered="", secrets="", children=None,
+       objects=None):
     f = lambda s: frozenset(s.split())  # noqa: E731
-    return Table(path, key, f(lists), f(ints), f(unordered), f(secrets), children or {})
+    return Table(path, key, f(lists), f(ints), f(unordered), f(secrets), children or {},
+                 objects or {})
 
 
 TABLES: dict[str, Table] = {
@@ -53,6 +56,18 @@ TABLES: dict[str, Table] = {
         "vpn.ipsec/phase1-interface", lists="certificate", ints="keylife", secrets="psksecret",
     ),
     "vpn ipsec phase2-interface": _t("vpn.ipsec/phase2-interface", ints="keylifeseconds"),
+    "webfilter urlfilter": _t(
+        "webfilter/urlfilter", "id", children={"entries": _t("entries", "id")}),
+    "webfilter profile": _t("webfilter/profile", objects={
+        "web": _t("web", ints="urlfilter-table"),
+        "ftgd-wf": _t("ftgd-wf", unordered="options"),
+    }),
+    "dnsfilter domain-filter": _t(
+        "dnsfilter/domain-filter", "id", children={"entries": _t("entries", "id")}),
+    "dnsfilter profile": _t("dnsfilter/profile", objects={
+        "domain-filter": _t("domain-filter", ints="domain-filter-table"),
+        "ftgd-dns": _t("ftgd-dns", unordered="options"),
+    }),
     "user local": _t("user/local", secrets="passwd"),
     "user group": _t("user/group", lists="member"),
     "user peer": _t("user/peer", secrets="passwd"),
@@ -136,10 +151,14 @@ def parse(text: str) -> list[Change]:
         if verb == "config":
             name = " ".join(args)
             if change is not None and table is not None:
-                if child is not None or name not in table.children:
+                if child is not None or name not in {**table.children, **table.objects}:
                     raise CLIError(f"line {n}: 'config {name}' is not supported here")
-                child, child_name = table.children[name], name
-                change.fields[name] = []
+                child_name = name
+                if name in table.objects:
+                    child, row = table.objects[name], {}
+                else:
+                    child = table.children[name]
+                    change.fields[name] = []
             elif table is None:
                 if name not in TABLES:
                     raise CLIError(
@@ -151,6 +170,8 @@ def parse(text: str) -> list[Change]:
                 raise CLIError(f"line {n}: missing 'end' before 'config {name}'")
         elif table is None:
             raise CLIError(f"line {n}: '{line}' is outside a 'config' block")
+        elif child_name in table.objects and verb in ("edit", "next"):
+            raise CLIError(f"line {n}: '{verb}' is not used inside 'config {child_name}'")
         elif verb == "edit" and len(args) == 1:
             target = child or table
             if (row if child else change) is not None:
@@ -190,10 +211,13 @@ def parse(text: str) -> list[Change]:
                 change = None
         elif verb == "end" and not args:
             if child:
-                if row is not None:  # FortiOS also accepts 'end' without 'next'
+                if child_name in table.objects:
+                    change.fields[child_name] = row
+                    row = None
+                elif row is not None:  # FortiOS also accepts 'end' without 'next'
                     change.fields[child_name].append(row)
                     row = None
-                child = None
+                child, child_name = None, ""
             else:
                 if change is not None:
                     changes.append(change)
