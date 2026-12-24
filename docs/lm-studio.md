@@ -17,20 +17,28 @@ which fortigate-mcp            # copia esta ruta para el paso 3
 
 ## 2. Dar de alta cada FortiGate
 
-Ejecútalo una vez por equipo. `--trusthost` es la IP de tu Mac: el token solo
-funcionará desde ella. Usa en `--api-port` el puerto HTTPS de administración.
+### En la GUI del FortiGate
+
+1. **System > Admin Profiles > Create New**: perfil `mcp_profile`, todo en **Read**.
+2. **System > Administrators > Create New > REST API Admin**: usuario `mcp-lector`,
+   perfil `mcp_profile` y, en **Trusted Hosts**, la IP de tu Mac con `/32`.
+3. Copia el token. Solo se muestra una vez.
+
+### En el Mac
 
 ```bash
-fortigate-mcp-bootstrap --name fg-a --host 10.1.99.1 --api-port 8443 --trusthost 10.1.99.50
-fortigate-mcp-bootstrap --name fg-b --host 10.2.99.1 --api-port 8443 --trusthost 10.1.99.50
+.venv/bin/fortigate-mcp-bootstrap --name fg-a --host 192.168.1.100 --api-port 4443 --ask-token
 ```
 
-Las IP son ejemplos; pon las tuyas. El asistente:
+La IP y el puerto son un ejemplo: pon los que usas para abrir la GUI. El asistente:
 
-1. Muestra la huella del certificado HTTPS y la de la clave SSH, y te pide
-   confirmarlas. Compara la primera con la que enseña el navegador en la GUI.
-2. Crea en el FortiGate el perfil `mcp_profile` (lectura) y el usuario de API `mcp-api`.
-3. Guarda el token en `~/.fortigate-mcp/config.yaml`, legible solo por tu usuario.
+1. Muestra la huella del certificado HTTPS para que la compares con la del navegador.
+2. Te pide el token (no se ve al pegarlo) y comprueba que funciona.
+3. Lo guarda en `~/.fortigate-mcp/config.yaml`, legible solo por tu usuario.
+
+Repite los dos bloques con `--name fg-b` para el segundo firewall.
+
+Sin `--ask-token`, el asistente intenta crear el perfil y el usuario por SSH.
 
 Si tienes una CA propia, añade `--ca-cert ruta/ca.pem`. En ese caso el
 certificado debe incluir la IP o el nombre que pongas en `--host`.

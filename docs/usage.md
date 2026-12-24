@@ -86,6 +86,7 @@ All options:
 | `--profile` | `mcp_profile` | Name of the access profile to create |
 | `--vdom` | `root` | VDOM the api-user belongs to; ignored when VDOMs are disabled |
 | `--trusthost` | *(none)* | IP or CIDR allowed to use the token. **Strongly recommended.** |
+| `--ask-token` | off | Use an existing api-user: ask for its token, no SSH |
 | `--ca-cert` | *(none)* | CA that signed the HTTPS certificate; replaces pinning, hostname is checked |
 | `--read-write` | off | Grant read-write on firewall/network/VPN groups (needed for Phase 2 write tools) |
 
@@ -123,8 +124,14 @@ end
 execute api-user generate-key mcp-api
 ```
 
-Copy the printed API key (it is shown only once), then copy
-`config.example.yaml` to `config.yaml` and fill in `host` and `token`.
+Copy the printed API key (it is shown only once) and register the device. This
+asks for the token, checks it and saves it, without using SSH:
+
+```bash
+fortigate-mcp-bootstrap --name lab --host 192.168.1.99 --ask-token
+```
+
+Or copy `config.example.yaml` to `config.yaml` and fill in `host` and `token`.
 
 > On multi-VDOM devices, wrap the commands above in `config global` … `end`
 > and add `set vdom "root"` to the api-user. Without VDOMs the CLI rejects that line.

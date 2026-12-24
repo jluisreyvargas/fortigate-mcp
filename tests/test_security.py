@@ -145,10 +145,12 @@ def ssh_server(request):
             while "\n" in buf:
                 cmd, buf = buf.split("\n", 1)
                 commands.append(cmd)
-                depth += {"config": 1, "end": -1, "abort": -1}.get(cmd.split(" ")[0], 0)
+                depth += {"config": 1, "end": -1}.get(cmd.split(" ")[0], 0)
                 out = cmd + "\r\n"
                 if cmd == "get system status":
                     out += "Version: FortiGate-60F v8.0.3,build0253\r\nVirtual domain configuration: disable\r\n"
+                if cmd == "abort":  # 8.0.3 only knows it inside an entry
+                    out += "Unknown action 0\r\n"
                 if cmd.startswith("diagnose sys cmdb force-delete-temp"):
                     leftover = False
                 if cmd == 'edit "mcp-api"' and leftover:  # as printed by 8.0.3
@@ -177,15 +179,15 @@ def ssh_server(request):
     sock.close()
 
 
-def run_bootstrap(monkeypatch, tmp_path, ports, answer="y"):
+def run_bootstrap(monkeypatch, tmp_path, ports, answer="y", secret="pw", extra=()):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("FORTIGATE_MCP_CONFIG", raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("builtins.input", lambda *_: answer)
-    monkeypatch.setattr("getpass.getpass", lambda *_: "pw")
+    monkeypatch.setattr("getpass.getpass", lambda *_: secret)
     monkeypatch.setattr("sys.argv", [
         "x", "--host", "127.0.0.1", "--ssh-port", str(ports[0]), "--api-port", str(ports[1]),
-        "--name", "fg-a", "--trusthost", "10.1.99.50"])
+        "--name", "fg-a", "--trusthost", "10.1.99.50", *extra])
     bootstrap.main()
 
 
@@ -217,8 +219,28 @@ def test_bootstrap_recovers_from_an_interrupted_run(monkeypatch, tmp_path, ssh_s
     run_bootstrap(monkeypatch, tmp_path, (ssh_server[0], server[0]))
     cmds = ssh_server[1]
     i = cmds.index("diagnose sys cmdb force-delete-temp system.api-user mcp-api")
-    assert cmds[i - 1] == "abort" and cmds[i + 1] == "config system api-user"
+    assert cmds[i - 1] == "end" and cmds[i + 1] == "config system api-user"
     assert (tmp_path / ".fortigate-mcp" / "config.yaml").exists()
+
+
+def test_ask_token_never_uses_ssh(monkeypatch, tmp_path, server, capsys):
+    run_bootstrap(monkeypatch, tmp_path, (1, server[0]), secret=" tok-gui ", extra=["--ask-token"])
+    path = tmp_path / ".fortigate-mcp" / "config.yaml"
+    assert yaml.safe_load(path.read_text())["devices"]["fg-a"]["token"] == "tok-gui"
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert "tok-gui" not in capsys.readouterr().out
+    assert load_config(path).devices["fg-a"].pinned_cert.is_file()
+
+
+def test_ask_token_bad_token_saves_nothing(monkeypatch, tmp_path, server):
+    def reject(*a):
+        request = bootstrap.httpx.Request("GET", "https://x")
+        raise bootstrap.httpx.HTTPStatusError(
+            "x", request=request, response=bootstrap.httpx.Response(401, request=request))
+    monkeypatch.setattr(bootstrap, "verify_api", reject)
+    with pytest.raises(SystemExit, match="Trusted Hosts"):
+        run_bootstrap(monkeypatch, tmp_path, (1, server[0]), extra=["--ask-token"])
+    assert not (tmp_path / ".fortigate-mcp" / "config.yaml").exists()
 
 
 def test_reauth_prompt_detection():

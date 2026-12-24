@@ -206,7 +206,7 @@ def create_api_user(shell, api_user: str, commands: list[str], password: str) ->
         print(f"      An interrupted run left an unsaved '{api_user}' entry on the FortiGate.")
         if not confirm("      Delete that temporary entry and create it again?"):
             raise
-        run_cmd(shell, "abort")  # leave 'config system api-user' without saving
+        run_cmd(shell, "end")  # back to the top level; no entry was opened
         run_cmd(
             shell, f"diagnose sys cmdb force-delete-temp system.api-user {api_user}",
             password=password,
@@ -297,6 +297,11 @@ def main() -> None:
         help="CA certificate that signed the FortiGate's HTTPS certificate. "
         "Without it, the certificate the FortiGate shows now is pinned.",
     )
+    ap.add_argument(
+        "--ask-token", action="store_true",
+        help="Use an api-user you already created in the GUI: asks for its token "
+        "and does not connect over SSH or change anything on the FortiGate.",
+    )
     args = ap.parse_args()
 
     name = args.name or args.host
@@ -336,6 +341,30 @@ def main() -> None:
         write_private(cert_path, pem)
         device["pinned_cert"] = str(cert_path.resolve())
         verify = build_verify(pinned_cert=cert_path)
+    if args.ask_token:
+        token = getpass.getpass("API token (nothing is shown while you paste): ").strip()
+        if not token:
+            sys.exit("No token entered. Nothing was saved.")
+        print("Checking the token ...")
+        try:
+            data = verify_api(args.host, args.api_port, token, verify)
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            why = {
+                401: "wrong token, or this computer's IP is not in the user's Trusted Hosts",
+                403: "the administrator profile does not allow reading the system status",
+            }.get(code, "unexpected answer")
+            sys.exit(f"ERROR: HTTP {code}: {why}. Nothing was saved.")
+        except (httpx.HTTPError, ValueError) as e:
+            sys.exit(f"ERROR: {e}. Nothing was saved.")
+        print(f"      OK: {data.get('results', {}).get('hostname', '?')} "
+              f"responded via the API ({data.get('version', '?')}).")
+        # Without VDOMs or with a single-VDOM user, FortiOS picks the VDOM itself.
+        device["token"], device["vdom"] = token, None
+        save_device(path, name, device)
+        print(f"\nDone. Device '{name}' saved to {path} (owner-only)")
+        return
+
     password = getpass.getpass(f"SSH password for {args.ssh_user}@{args.host}: ")
 
     print(f"[1/6] Connecting over SSH to {args.host}:{args.ssh_port} ...")
