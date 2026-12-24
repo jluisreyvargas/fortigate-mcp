@@ -82,7 +82,7 @@ All options:
 | `--name` | value of `--host` | Device name used in the config and in tool calls |
 | `--api-user` | `mcp-api` | Name of the api-user to create |
 | `--profile` | `mcp_profile` | Name of the access profile to create |
-| `--vdom` | `root` | VDOM the api-user belongs to |
+| `--vdom` | `root` | VDOM the api-user belongs to; ignored when VDOMs are disabled |
 | `--trusthost` | *(none)* | IP or CIDR allowed to use the token. **Strongly recommended.** |
 | `--ca-cert` | *(none)* | CA that signed the HTTPS certificate; replaces pinning, hostname is checked |
 | `--read-write` | off | Grant read-write on firewall/network/VPN groups (needed for Phase 2 write tools) |
@@ -110,7 +110,6 @@ end
 config system api-user
     edit "mcp-api"
         set accprofile "mcp_profile"
-        set vdom "root"
         config trusthost
             edit 1
                 set ipv4-trusthost 192.168.1.50 255.255.255.255
@@ -125,7 +124,8 @@ execute api-user generate-key mcp-api
 Copy the printed API key (it is shown only once), then copy
 `config.example.yaml` to `config.yaml` and fill in `host` and `token`.
 
-> On multi-VDOM devices, wrap the commands above in `config global` … `end`.
+> On multi-VDOM devices, wrap the commands above in `config global` … `end`
+> and add `set vdom "root"` to the api-user. Without VDOMs the CLI rejects that line.
 
 ## Configuration file
 

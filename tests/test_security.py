@@ -143,6 +143,8 @@ def ssh_server():
                 out = cmd + "\r\n"
                 if cmd == "get system status":
                     out += "Version: FortiGate-60F v8.0.3,build0253\r\nVirtual domain configuration: disable\r\n"
+                if cmd.startswith("set vdom"):  # real 60F on 8.0.3 without VDOMs
+                    out += "\r\ncommand parse error before 'vdom'\r\nCommand fail. Return code -61\r\n"
                 if cmd.startswith("execute api-user"):
                     out += "New API key: tok123\r\n"
                 chan.send(out + "FG-A # ")
@@ -168,6 +170,7 @@ def test_bootstrap_end_to_end(monkeypatch, tmp_path, ssh_server, server, capsys)
     run_bootstrap(monkeypatch, tmp_path, (ssh_server[0], server[0]))
     path = tmp_path / ".fortigate-mcp" / "config.yaml"
     dev = yaml.safe_load(path.read_text())["devices"]["fg-a"]
+    assert dev["vdom"] is None
     assert dev["token"] == "tok123" and dev["verify_ssl"] is True
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert "set ipv4-trusthost 10.1.99.50 255.255.255.255" in ssh_server[1]
@@ -187,5 +190,6 @@ def test_bootstrap_rejected_certificate_changes_nothing(monkeypatch, tmp_path, s
 def test_trusthost_and_fingerprint(tmp_path):
     assert "set ipv4-trusthost 10.1.99.0 255.255.255.0" in bootstrap.api_user_commands(
         "u", "p", "root", "10.1.99.7/24")
+    assert 'set vdom "root"' in bootstrap.api_user_commands("u", "p", "root", None)
     pem, _ = make_cert(tmp_path, "x")
     assert len(tls.fingerprint(pem.read_text())) == 95

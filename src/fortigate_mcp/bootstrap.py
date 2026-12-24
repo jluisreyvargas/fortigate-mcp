@@ -152,14 +152,15 @@ def accprofile_commands(profile_name: str, read_write: bool) -> list[str]:
 
 
 def api_user_commands(
-    api_user: str, profile_name: str, vdom: str, trusthost: str | None
+    api_user: str, profile_name: str, vdom: str | None, trusthost: str | None
 ) -> list[str]:
     lines = [
         "config system api-user",
         f'edit "{api_user}"',
         f'set accprofile "{profile_name}"',
-        f'set vdom "{vdom}"',
     ]
+    if vdom:  # the CLI rejects this field when VDOMs are disabled
+        lines.append(f'set vdom "{vdom}"')
     if trusthost:
         net = ipaddress.IPv4Network(trusthost, strict=False)
         lines += [
@@ -230,7 +231,7 @@ def main() -> None:
     ap.add_argument("--name", help="Device name in the config (default: --host)")
     ap.add_argument("--api-user", default="mcp-api", help="Name of the api-user to create")
     ap.add_argument("--profile", default="mcp_profile", help="Name of the access profile to create")
-    ap.add_argument("--vdom", default="root", help="VDOM for the api-user")
+    ap.add_argument("--vdom", default="root", help="VDOM for the api-user (ignored when VDOMs are disabled)")
     ap.add_argument(
         "--trusthost",
         help="IP of the machine running the MCP server (e.g. 192.168.1.50 or "
@@ -295,6 +296,7 @@ def main() -> None:
         ver_str = ".".join(map(str, version))
         print(f"      FortiOS v{ver_str}, multi-vdom={multi_vdom}")
 
+        vdom = args.vdom if multi_vdom else None
         if multi_vdom:
             run_cmd(shell, "config global")
 
@@ -302,18 +304,20 @@ def main() -> None:
               f"({'read-write' if args.read_write else 'read-only'}) ...")
         run_block(shell, accprofile_commands(args.profile, args.read_write))
 
-        print(f"[4/6] Creating api-user '{args.api_user}' (vdom={args.vdom}"
+        print(f"[4/6] Creating api-user '{args.api_user}' ({f'vdom={vdom}' if vdom else 'no VDOMs'}"
               + (f", trusthost={args.trusthost}" if args.trusthost else ", NO trusthost")
               + ") ...")
         if not args.trusthost:
             print("      WARNING: without --trusthost the token can be used from any IP.")
-        run_block(shell, api_user_commands(args.api_user, args.profile, args.vdom, args.trusthost))
+        run_block(shell, api_user_commands(args.api_user, args.profile, vdom, args.trusthost))
 
         print("[5/6] Generating API token ...")
         token = generate_key(shell, args.api_user)
 
         if multi_vdom:
             run_cmd(shell, "end")
+    except RuntimeError as e:
+        sys.exit(f"\nERROR: {e}\n\nNo token was saved. It is safe to run this command again.")
     finally:
         ssh.close()
         del password
@@ -329,7 +333,7 @@ def main() -> None:
               "the interface, trusthost, and --api-port (sometimes 8443/4443).")
 
     device["token"] = token
-    device["vdom"] = args.vdom
+    device["vdom"] = vdom
     save_device(path, name, device)
     print(f"\nDone. Device '{name}' and its token saved to {path} (owner-only)")
     print("\nRegister it in your MCP client. For LM Studio see docs/lm-studio.md.")
