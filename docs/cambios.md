@@ -16,7 +16,8 @@ aplicar nada aunque se lo pidas o aunque en LM Studio permitas siempre la herram
 En la GUI:
 
 1. **System > Admin Profiles > Create New**: perfil `mcp_escritura`, con **Read/Write**
-   solo en *Network*, *Firewall*, *VPN* y *User & Device*, y **Read** en *System*.
+   solo en *Network*, *Firewall*, *Security Profile*, *VPN* y *User & Device*, y **Read** en
+   *System*.
 2. **System > Administrators > Create New > REST API Admin**: usuario `mcp-escritor`, ese
    perfil y la IP de tu equipo con `/32` en Trusted Hosts. Copia el token.
 
