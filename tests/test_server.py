@@ -31,10 +31,14 @@ class FakeFortiGate:
         path = request.url.path.removeprefix("/api/v2/")
         if path in self.missing:
             return httpx.Response(404, json={"status": "error"})
+        if "," in request.url.params.get("resource", ""):  # seen on a 60F, 8.0.3
+            return httpx.Response(400, json={"status": "error"})
         results = {
             "monitor/system/status": {"hostname": "FG-A", "model_number": "60F"},
             "monitor/system/resource/usage": {
-                "cpu": [{"current": 7, "historical": {"1-min": {"values": [[1, 2]] * 60}}}]},
+                "cpu": [{"current": 7, "historical": {"1-min": {"values": [[1, 2]] * 60}}}],
+                "mem": [{"current": 48}], "session": [{"current": 90}],
+                "session6": [{"current": 0}]},
             "monitor/system/interface": {
                 "vlan10": {"name": "vlan10", "ip": "10.1.10.1", "mask": 24, "link": True, "rx_errors": 0},
                 "wan1": {"name": "wan1", "ip": "0.0.0.0", "mask": 0, "link": False}},
@@ -84,7 +88,8 @@ def call(fake, tool, max_chars=12_000, error=False, **args):
 def test_status_drops_history():
     out = call(FakeFortiGate(), "get_system_status")
     assert out["fortios_version"] == "8.0.3" and out["build"] == 253
-    assert out["resource_usage"] == {"cpu": 7}
+    assert out["resource_usage"] == {
+        "cpu_percent": 7, "memory_percent": 48, "sessions": 90}
 
 
 def test_interfaces_merge_vlan_config():

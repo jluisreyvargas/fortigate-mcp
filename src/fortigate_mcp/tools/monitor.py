@@ -48,14 +48,21 @@ def _first(item: dict, *keys: str) -> Any:
     return None
 
 
-def _current(usage: Any) -> Any:
-    """resource/usage returns long histories; keep only the current value."""
-    if not isinstance(usage, dict):
-        return usage
+# FortiOS name -> name shown to the model, with the unit where it is a percentage.
+RESOURCES = {
+    "cpu": "cpu_percent", "mem": "memory_percent", "memory": "memory_percent",
+    "disk": "disk_percent", "session": "sessions", "sessions": "sessions",
+}
+
+
+def _current(usage: Any) -> dict[str, Any]:
+    """resource/usage returns long histories of many counters; keep only the
+    current value of the useful ones."""
     out = {}
-    for name, series in usage.items():
-        entry = series[0] if isinstance(series, list) and series else series
-        out[name] = entry.get("current") if isinstance(entry, dict) else entry
+    for name, series in (usage.items() if isinstance(usage, dict) else ()):
+        if name in RESOURCES:
+            entry = series[0] if isinstance(series, list) and series else series
+            out[RESOURCES[name]] = entry.get("current") if isinstance(entry, dict) else entry
     return out
 
 
@@ -127,9 +134,9 @@ def register(mcp, registry: DeviceRegistry) -> None:
         client = registry.get(_opt(device))
         status = await client.monitor("system/status")
         try:
-            usage = _current(await client.monitor(
-                "system/resource/usage", interval="1-min", resource="cpu,mem,session",
-            ))
+            # 'resource' takes a single name; a list is answered with HTTP 400.
+            # Without it FortiOS returns every resource in one call.
+            usage = _current(await client.monitor("system/resource/usage", interval="1-min"))
         except FortiOSError as e:
             usage = {"error": str(e)}
         version = ".".join(map(str, client.version)) if client.version else "unknown"
