@@ -7,7 +7,11 @@ persisted.
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
+import hashlib
+import ipaddress
+import os
 import re
 import sys
 import time
@@ -18,10 +22,41 @@ import paramiko
 import yaml
 
 from . import quirks
-from .config import default_config_path, find_config_path
+from .config import ConfigError, default_config_path, find_config_path
+from .tls import build_verify, fetch_certificate, fingerprint
 
 PROMPT_RE = re.compile(r"[#$] $")
 MORE_MARKER = "--More--"
+ERROR_RE = re.compile(
+    r"command fail|command parse error|unknown action|entry not found|node_check_object fail",
+    re.I,
+)
+NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,35}")
+
+
+def confirm(question: str) -> bool:
+    return input(f"{question} [y/N]: ").strip().lower() in ("y", "yes", "s", "si", "sí")
+
+
+class _AskHostKey(paramiko.MissingHostKeyPolicy):
+    """Show an unknown SSH host key and store it only if the user accepts it.
+
+    The admin password is sent right after this check, so accepting any key
+    silently would hand it to whoever answers on that IP.
+    """
+
+    def __init__(self, store: Path):
+        self.store = store
+
+    def missing_host_key(self, client, hostname, key):
+        digest = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+        print(f"      New SSH host key for {hostname}: {key.get_name()} SHA256:{digest}")
+        if not confirm("      Trust this SSH key?"):
+            raise paramiko.SSHException("SSH host key rejected by the user")
+        keys = client.get_host_keys()
+        keys.add(hostname, key.get_name(), key)
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        keys.save(str(self.store))
 
 
 # ----------------------------------------------------------------------
@@ -29,13 +64,25 @@ MORE_MARKER = "--More--"
 # ----------------------------------------------------------------------
 def open_shell(host: str, port: int, user: str, password: str):
     ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    store = default_config_path().parent / "known_hosts"
+    if store.is_file():
+        ssh.load_host_keys(str(store))
+    ssh.set_missing_host_key_policy(_AskHostKey(store))
     ssh.connect(
         host, port=port, username=user, password=password,
         look_for_keys=False, allow_agent=False, timeout=15,
     )
     shell = ssh.invoke_shell(width=200)
-    _read_until_prompt(shell, timeout=10)  # discard banner + initial prompt
+    first = _read_until_prompt(shell, timeout=10)  # banner + initial prompt
+    if re.search(r"press 'a' to accept", first, re.I):  # post-login banner
+        shell.send("a")
+        first = _read_until_prompt(shell, timeout=10)
+    if not PROMPT_RE.search(first):
+        ssh.close()
+        raise RuntimeError(
+            "No CLI prompt after login. Log in once by hand: the FortiGate may "
+            "be asking for a password change."
+        )
     return ssh, shell
 
 
@@ -61,7 +108,9 @@ def _read_until_prompt(shell, timeout: float = 15.0) -> str:
 def run_cmd(shell, cmd: str, timeout: float = 15.0) -> str:
     shell.send(cmd + "\n")
     out = _read_until_prompt(shell, timeout=timeout)
-    if "Command fail" in out or "command parse error" in out.lower():
+    if not PROMPT_RE.search(out):
+        raise RuntimeError(f"Timed out waiting for the FortiGate after: {cmd}")
+    if ERROR_RE.search(out):
         raise RuntimeError(f"Command failed on the FortiGate:\n  {cmd}\n{out}")
     return out
 
@@ -112,12 +161,11 @@ def api_user_commands(
         f'set vdom "{vdom}"',
     ]
     if trusthost:
-        ip, _, mask = trusthost.partition("/")
-        mask = _prefix_to_netmask(mask) if mask else "255.255.255.255"
+        net = ipaddress.IPv4Network(trusthost, strict=False)
         lines += [
             "config trusthost",
             "edit 1",
-            f"set ipv4-trusthost {ip} {mask}",
+            f"set ipv4-trusthost {net.network_address} {net.netmask}",
             "next",
             "end",
         ]
@@ -125,49 +173,47 @@ def api_user_commands(
     return lines
 
 
-def _prefix_to_netmask(prefix: str) -> str:
-    n = int(prefix)
-    bits = (0xFFFFFFFF << (32 - n)) & 0xFFFFFFFF if n else 0
-    return ".".join(str((bits >> s) & 0xFF) for s in (24, 16, 8, 0))
-
-
 def generate_key(shell, api_user: str) -> str:
     out = run_cmd(shell, f"execute api-user generate-key {api_user}")
     m = re.search(r"New API key:\s*(\S+)", out)
     if not m:
-        raise RuntimeError(f"No token found in the generate-key output:\n{out}")
+        # Do not print the output: it may contain the key in another format.
+        raise RuntimeError(
+            "No token found in the generate-key output. Create it by hand "
+            "(docs/usage.md, option B)."
+        )
     return m.group(1)
 
 
-def verify_api(host: str, api_port: int, token: str) -> dict:
+def verify_api(host: str, api_port: int, token: str, verify) -> dict:
     resp = httpx.get(
         f"https://{host}:{api_port}/api/v2/monitor/system/status",
         headers={"Authorization": f"Bearer {token}"},
-        verify=False, timeout=15,
+        verify=verify, timeout=15,
     )
     resp.raise_for_status()
     return resp.json()
 
 
-def save_device(
-    name: str, host: str, api_port: int, token: str, vdom: str | None
-) -> Path:
-    path = find_config_path() or default_config_path()
+def write_private(path: Path, text: str) -> None:
+    """Atomic write, readable only by the owner from the first byte."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def save_device(path: Path, name: str, device: dict) -> None:
     raw = {}
     if path.is_file():
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     raw.setdefault("read_only", True)
-    raw.setdefault("devices", {})
-    raw["devices"][name] = {
-        "host": host,
-        "port": api_port,
-        "token": token,
-        "verify_ssl": False,
-        "vdom": vdom,
-    }
-    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
-    return path
+    raw["devices"] = raw.get("devices") or {}
+    raw["devices"][name] = device
+    write_private(path, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True))
 
 
 # ----------------------------------------------------------------------
@@ -195,9 +241,50 @@ def main() -> None:
         "--read-write", action="store_true",
         help="Grant read-write permission (fwgrp/netgrp/vpngrp). Default: read-only.",
     )
+    ap.add_argument(
+        "--ca-cert", type=Path,
+        help="CA certificate that signed the FortiGate's HTTPS certificate. "
+        "Without it, the certificate the FortiGate shows now is pinned.",
+    )
     args = ap.parse_args()
 
     name = args.name or args.host
+    for label, value in (("--name", name), ("--api-user", args.api_user),
+                         ("--profile", args.profile), ("--vdom", args.vdom)):
+        if not NAME_RE.fullmatch(value):
+            ap.error(f"{label}: use only letters, digits, '.', '_' and '-' (max 35)")
+    if args.trusthost:
+        try:
+            ipaddress.IPv4Network(args.trusthost, strict=False)
+        except ValueError as e:
+            ap.error(f"--trusthost: {e}")
+    if args.ca_cert and not args.ca_cert.is_file():
+        ap.error(f"--ca-cert: file not found: {args.ca_cert}")
+    try:
+        path = find_config_path() or default_config_path()
+    except ConfigError as e:
+        ap.error(str(e))
+
+    # Settle trust in the HTTPS certificate first: nothing is changed on the
+    # FortiGate if this step fails.
+    print(f"[0/6] Reading the HTTPS certificate of {args.host}:{args.api_port} ...")
+    device = {"host": args.host, "port": args.api_port, "token": "", "verify_ssl": True}
+    if args.ca_cert:
+        device["ca_cert"] = str(args.ca_cert.resolve())
+        verify = build_verify(ca_cert=args.ca_cert)
+    else:
+        try:
+            pem = fetch_certificate(args.host, args.api_port)
+        except OSError as e:
+            sys.exit(f"      Cannot read it: {e}. Check HTTPS admin access and --api-port.")
+        print(f"      SHA-256 {fingerprint(pem)}")
+        print("      Compare it with the one your browser shows for the FortiGate GUI.")
+        if not confirm("      Trust this certificate?"):
+            sys.exit("Cancelled. Nothing was changed on the FortiGate.")
+        cert_path = path.parent / "certs" / f"{name}.pem"
+        write_private(cert_path, pem)
+        device["pinned_cert"] = str(cert_path.resolve())
+        verify = build_verify(pinned_cert=cert_path)
     password = getpass.getpass(f"SSH password for {args.ssh_user}@{args.host}: ")
 
     print(f"[1/6] Connecting over SSH to {args.host}:{args.ssh_port} ...")
@@ -233,7 +320,7 @@ def main() -> None:
 
     print(f"[6/6] Verifying the REST API at https://{args.host}:{args.api_port} ...")
     try:
-        data = verify_api(args.host, args.api_port, token)
+        data = verify_api(args.host, args.api_port, token, verify)
         print(f"      OK — {data.get('results', {}).get('hostname', '?')} "
               f"responded via the API ({data.get('version', '?')}).")
     except Exception as e:
@@ -241,11 +328,11 @@ def main() -> None:
         print("      The token was saved anyway. Check: HTTPS admin access on "
               "the interface, trusthost, and --api-port (sometimes 8443/4443).")
 
-    path = save_device(name, args.host, args.api_port, token, args.vdom)
-    print(f"\nDone. Device '{name}' saved to {path}")
-    print(f"Token: {token[:4]}{'*' * max(len(token) - 4, 0)} (full token is in the config file)")
-    print("\nRegister with your MCP client, e.g. for Claude Code:")
-    print("  claude mcp add fortigate -- fortigate-mcp")
+    device["token"] = token
+    device["vdom"] = args.vdom
+    save_device(path, name, device)
+    print(f"\nDone. Device '{name}' and its token saved to {path} (owner-only)")
+    print("\nRegister it in your MCP client. For LM Studio see docs/lm-studio.md.")
 
 
 if __name__ == "__main__":

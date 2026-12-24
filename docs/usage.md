@@ -18,8 +18,8 @@ configuration, every available tool, and troubleshooting.
 
 ## Requirements
 
-- Python **3.10+**
-- A FortiGate running **FortiOS 6.4 or newer** (7.0–7.6 recommended)
+- Python **3.11+**
+- A FortiGate running **FortiOS 6.4 or newer** (on 8.0, use 8.0.1 or newer)
 - HTTPS admin access enabled on the FortiGate interface you will reach
   (`allowaccess https` on that interface)
 - For automated bootstrap only: SSH access to the FortiGate
@@ -28,7 +28,7 @@ configuration, every available tool, and troubleshooting.
 ## Installation
 
 ```bash
-git clone https://github.com/irfanharis/fortigate-mcp.git
+git clone https://github.com/jluisreyvargas/fortigate-mcp.git
 cd fortigate-mcp
 
 python -m venv .venv
@@ -60,7 +60,9 @@ fortigate-mcp-bootstrap --host 192.168.1.99 --ssh-user admin \
 
 You will be prompted for the SSH password. The tool then:
 
-1. Connects over SSH and detects the FortiOS version and VDOM mode
+0. Shows the HTTPS certificate fingerprint and, once you accept it, pins it
+1. Connects over SSH (asking you to confirm a new host key) and detects the
+   FortiOS version and VDOM mode
 2. Creates a **read-only access profile** named `mcp_profile`
 3. Creates an **api-user** named `mcp-api`, restricted to `--trusthost`
 4. Runs `execute api-user generate-key` and captures the token
@@ -82,6 +84,7 @@ All options:
 | `--profile` | `mcp_profile` | Name of the access profile to create |
 | `--vdom` | `root` | VDOM the api-user belongs to |
 | `--trusthost` | *(none)* | IP or CIDR allowed to use the token. **Strongly recommended.** |
+| `--ca-cert` | *(none)* | CA that signed the HTTPS certificate; replaces pinning, hostname is checked |
 | `--read-write` | off | Grant read-write on firewall/network/VPN groups (needed for Phase 2 write tools) |
 
 Run it again with a different `--host`/`--name` to add more devices to the
@@ -135,21 +138,22 @@ The config is searched in this order:
 Format:
 
 ```yaml
-read_only: true          # reject write tools (Phase 2) even if the token allows them
+read_only: true          # refuse anything other than GET requests
+max_response_chars: 12000  # size limit of each tool answer
 
 devices:
   lab:                   # device name — used as the `device` parameter in tools
     host: 192.168.1.99
     port: 443            # HTTPS admin port
     token: "xxxxxxxxxx"  # REST API token
-    verify_ssl: false    # set true if the FortiGate has a valid certificate
+    pinned_cert: certs/lab.pem  # the FortiGate's own certificate (relative to this file)
     vdom: null           # default VDOM for requests; null = api-user's vdom
 
   office:
     host: 10.0.0.1
     port: 4443
     token: "yyyyyyyyyy"
-    verify_ssl: true
+    ca_cert: ~/my-ca.pem # or the CA that signed it
     vdom: root
 ```
 
@@ -186,15 +190,17 @@ If your config file is not in one of the default locations, add:
 
 ## Tool reference
 
-Every tool accepts two optional parameters:
+Parameters shared by the tools (all optional):
 
-- `device` — device name from the config. **Omit it when only one device is
+- `device`: device name from the config. **Omit it when only one device is
   configured**; required when there are several.
-- `vdom` — target VDOM (where applicable). Omit to use the device default.
+- `vdom`: target VDOM (where applicable). Omit to use the device default.
+- `search`, `start`, `limit` (lists only): text filter and paging. When the
+  answer includes `next_start`, call again with that `start` for the rest.
 
 ### `get_system_status`
 
-Hostname, model, serial, FortiOS version, HA mode, plus current CPU, memory,
+Hostname, model, serial, FortiOS version, plus current CPU, memory,
 and session usage.
 
 > *"What firmware is the lab firewall running and how loaded is it?"*
@@ -202,7 +208,7 @@ and session usage.
 ### `list_interfaces`
 
 All interfaces (physical, VLAN, aggregate) with link status, IP/mask, speed,
-duplex, and traffic counters.
+VLAN id, parent interface, role, admin access and traffic counters.
 
 > *"Which interfaces are down on the office FortiGate?"*
 
@@ -217,7 +223,8 @@ distance/metric and outgoing interface.
 
 Policies in **evaluation order** with compact fields (interfaces, addresses,
 services, action, NAT, logging). Set `include_hit_counts: true` to merge in
-hit count, bytes, and last-used from the monitor API.
+hit count, bytes, and last-used from the monitor API, or `unused_only: true` for
+policies with zero hits.
 
 > *"List policies that have zero hits."*
 
@@ -236,16 +243,18 @@ Custom service objects with protocol and TCP/UDP port ranges.
 
 ### `get_vpn_status`
 
-Two sections: `ipsec` (phase 1/2 tunnels with up/down state and traffic) and
-`ssl_vpn` (currently connected SSL-VPN users). Either section degrades to an
-error message if that VPN type is unavailable on the device.
+IPsec tunnels with up/down state, phase 2 and traffic. `ssl_vpn` lists connected
+SSL VPN users, or says it is not available: the 40F and 60F have no SSL VPN from
+FortiOS 7.6.0 on.
 
-> *"Is the tunnel to HQ up? Who is on SSL-VPN right now?"*
+> *"Is the tunnel to HQ up?"*
 
 ### `search_sessions`
 
 Search the live session table. Filters: `source_ip`, `destination_ip`,
-`destination_port`; `count` caps the result size (default 50, max 1000).
+`destination_port`; the IP filters accept subnets. Up to 1000 sessions are read and
+filtered by the server itself, because FortiOS 8.0.3 may ignore the filters. The
+answer carries a `warning` when there may be more.
 
 > *"Show sessions from 10.0.0.15 to port 445."*
 
@@ -286,6 +295,7 @@ admin account (no custom CLI profile), and if it still fails, fall back to
 [manual setup](#option-b--manual-setup) — then open an issue with your
 FortiOS version.
 
-**Self-signed certificate errors**
-`verify_ssl: false` (the default) skips verification. If you have a proper
-certificate on the FortiGate, set `verify_ssl: true`.
+**Certificate errors**
+The FortiGate's certificate is not the pinned one. If you changed or reset it,
+run bootstrap again and compare the fingerprint. `verify_ssl: false` disables the
+check, but then the token could be sent to an impostor: use it only for testing.

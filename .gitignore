@@ -9,3 +9,5 @@ __pycache__/
 dist/
 build/
 .env
+certs/
+known_hosts

@@ -1,16 +1,19 @@
 [project]
 name = "fortigate-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server for managing and monitoring FortiGate firewalls via the FortiOS REST API"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-    "fastmcp>=2.0",
+    "fastmcp>=4.2,<5",
     "httpx>=0.27",
     "paramiko>=3.4",
     "pyyaml>=6.0",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "cryptography>=42"]
 
 [project.scripts]
 fortigate-mcp = "fortigate_mcp.server:main"
@@ -22,3 +25,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fortigate_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

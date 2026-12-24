@@ -2,26 +2,44 @@
 from __future__ import annotations
 
 import httpx
+from fastmcp.exceptions import ToolError
 
 from .config import Config, DeviceConfig
 from . import quirks
+from .tls import build_verify
 
 
-class FortiOSError(Exception):
-    """Error from the FortiGate, with the message made human-readable."""
+class FortiOSError(ToolError):
+    """Error from the FortiGate, with the message made human-readable.
+
+    As a ToolError it reaches the model as is, without a traceback in the logs.
+    """
+
+
+class EndpointNotFound(FortiOSError):
+    """The endpoint does not exist on this FortiOS version/model."""
 
 
 class FortiGateClient:
-    def __init__(self, cfg: DeviceConfig):
+    def __init__(self, cfg: DeviceConfig, read_only: bool = True):
         self.cfg = cfg
+        self.read_only = read_only
         self.version: quirks.Version | None = None
+        self.build: int | None = None
+        self.serial: str | None = None
+        try:
+            verify = build_verify(cfg.verify_ssl, cfg.ca_cert, cfg.pinned_cert)
+        except OSError as e:  # includes ssl.SSLError
+            raise FortiOSError(
+                f"Cannot load the certificate file for device '{cfg.name}': {e}"
+            ) from e
         self._http = httpx.AsyncClient(
             base_url=f"https://{cfg.host}:{cfg.port}/api/v2/",
             headers={
                 "Authorization": f"Bearer {cfg.token}",
                 "Accept": "application/json",
             },
-            verify=cfg.verify_ssl,
+            verify=verify,
             timeout=30.0,
         )
 
@@ -37,6 +55,11 @@ class FortiGateClient:
         json: dict | None = None,
         vdom: str | None = None,
     ) -> dict:
+        if method.upper() != "GET" and self.read_only:
+            raise FortiOSError(
+                "Blocked: this server is in read-only mode (read_only: true)."
+            )
+
         params = {k: v for k, v in (params or {}).items() if v is not None}
         vdom = vdom or self.cfg.vdom
         if vdom:
@@ -46,11 +69,17 @@ class FortiGateClient:
             resp = await self._http.request(method, path, params=params, json=json)
         except httpx.ConnectError as e:
             raise FortiOSError(
-                f"Cannot connect to {self.cfg.host}:{self.cfg.port} — check "
-                f"host/port and make sure HTTPS admin access is enabled ({e})"
+                f"Cannot connect to {self.cfg.host}:{self.cfg.port}. Check "
+                "host/port, HTTPS admin access and, if the error mentions a "
+                f"certificate, pinned_cert/ca_cert in the config ({e})"
             ) from e
         except httpx.TimeoutException as e:
             raise FortiOSError(f"Timeout connecting to {self.cfg.host}:{self.cfg.port}") from e
+
+        except httpx.TransportError as e:
+            raise FortiOSError(
+                f"Connection to {self.cfg.host}:{self.cfg.port} failed ({e})"
+            ) from e
 
         if resp.status_code == 401:
             raise FortiOSError(
@@ -63,21 +92,33 @@ class FortiGateClient:
                 f"permission for '{path}'."
             )
         if resp.status_code == 404:
-            raise FortiOSError(
+            raise EndpointNotFound(
                 f"404: endpoint '{path}' not found — it may not exist on this "
                 "FortiOS version, or the vdom name is wrong."
             )
         if resp.status_code >= 400:
             raise FortiOSError(f"HTTP {resp.status_code} from '{path}': {resp.text[:500]}")
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as e:
+            raise FortiOSError(
+                f"'{path}' did not return JSON. Is port {self.cfg.port} the "
+                "HTTPS admin port?"
+            ) from e
 
-        # The FortiOS envelope always carries the version — capture it once.
-        if self.version is None and isinstance(data, dict) and data.get("version"):
+        # Every FortiOS answer carries version/build/serial. Refresh them each
+        # time: the firewall may be upgraded while this server is running.
+        if isinstance(data, dict) and data.get("version"):
             ver = quirks.parse_version(str(data["version"]))
             if ver:
-                quirks.check_supported(ver)
+                try:
+                    quirks.check_supported(ver)
+                except quirks.UnsupportedVersion as e:
+                    raise FortiOSError(str(e)) from e
                 self.version = ver
+                self.build = data.get("build") or self.build
+                self.serial = data.get("serial") or self.serial
 
         return data
 
@@ -90,12 +131,10 @@ class FortiGateClient:
         data = await self._request("GET", f"cmdb/{path}", params=params, vdom=vdom)
         return data.get("results", data) if isinstance(data, dict) else data
 
-    async def get_version_string(self) -> str:
+    async def identify(self) -> None:
+        """Make sure version and serial are known."""
         if self.version is None:
             await self._request("GET", "monitor/system/status")
-        if self.version is None:
-            return "unknown"
-        return ".".join(map(str, self.version))
 
 
 class DeviceRegistry:
@@ -117,7 +156,7 @@ class DeviceRegistry:
                 name = next(iter(devices))
             else:
                 raise FortiOSError(
-                    "More than one device is configured — pass the 'device' "
+                    "More than one device is configured: pass the 'device' "
                     f"parameter. Options: {', '.join(sorted(devices))}"
                 )
         if name not in devices:
@@ -126,5 +165,7 @@ class DeviceRegistry:
                 f"Options: {', '.join(sorted(devices))}"
             )
         if name not in self._clients:
-            self._clients[name] = FortiGateClient(devices[name])
+            self._clients[name] = FortiGateClient(
+                devices[name], read_only=self.config.read_only
+            )
         return self._clients[name]

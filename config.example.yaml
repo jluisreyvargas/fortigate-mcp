@@ -6,20 +6,24 @@
 #   2. ./config.yaml
 #   3. ~/.fortigate-mcp/config.yaml
 
-# When true, all write tools (phase 2) are rejected. Phase 1 is read-only anyway.
+# When true, anything other than a GET request is refused.
 read_only: true
 
+# Maximum size of each tool answer. Lower it if a local model runs out of context.
+max_response_chars: 12000
+
 devices:
-  lab:
+  fg-a:
     host: 192.168.1.99
     port: 443
     token: "PASTE_API_TOKEN_HERE"
-    verify_ssl: false      # most internal FortiGates use a self-signed cert
-    vdom: null             # default vdom; null = use the api-user's vdom
+    # Certificate check, one of:
+    pinned_cert: certs/fg-a.pem   # the FortiGate's own certificate
+    # ca_cert: ca.pem             # the CA that signed it (hostname is checked)
+    vdom: null                    # default vdom; null = use the api-user's vdom
 
-  # office:
-  #   host: 10.0.0.1
-  #   port: 4443
+  # fg-b:
+  #   host: 192.168.2.99
+  #   port: 8443
   #   token: "..."
-  #   verify_ssl: true
-  #   vdom: root
+  #   pinned_cert: certs/fg-b.pem
