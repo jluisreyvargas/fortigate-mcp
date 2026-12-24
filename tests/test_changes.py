@@ -24,7 +24,8 @@ class FakeFortiGate:
             "system/interface": {
                 "internal": {"name": "internal", "ip": "192.168.1.100 255.255.255.0",
                              "allowaccess": "ping https ssh", "alias": ""},
-                "dmz": {"name": "dmz", "ip": "10.10.10.1 255.255.255.0", "allowaccess": "ping"},
+                "dmz": {"name": "dmz", "ip": "10.10.10.1 255.255.255.0", "allowaccess": "ping",
+                        "alias": "", "mode": "static", "role": "undefined"},
             },
             "firewall/address": {"OLD": {"name": "OLD", "subnet": "10.9.0.0 255.255.0.0"}},
         }

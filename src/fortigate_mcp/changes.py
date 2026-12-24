@@ -235,8 +235,12 @@ async def make_plan(client: FortiGateClient, config: Config, cli: str) -> dict[s
             continue
         ops.append({"action": "update", "path": c.path, "keyname": c.key, "key": key,
                     "fields": changed, "before": {k: restorable(c.path, k, current.get(k)) for k in changed
-                                                  if not is_secret(c.path, k)},
+                                                  if k in current and not is_secret(c.path, k)},
                     "created_by_tunnel": False})
+        unknown = [k for k in changed if k not in current and not is_secret(c.path, k)]
+        if unknown:
+            warnings.append(f"{c.label}: undo cannot restore {', '.join(unknown)} "
+                            "(FortiOS does not show the current value)")
         if any(is_secret(c.path, k) for k in changed):
             warnings.append(f"{c.label}: undo cannot bring back the previous secret")
     if any(o["action"] == "update" and o["path"] in ("router/static", "firewall/policy") for o in ops):
@@ -321,7 +325,8 @@ async def apply_plan(client: FortiGateClient, config: Config, plan: dict,
             current = await read(client, op["path"], op["key"])
             if current is None:
                 raise PlanError(f"{op_label(op)} was not created by its tunnel")
-            entry["before"] = {k: restorable(op["path"], k, current.get(k)) for k in body}
+            entry["before"] = {k: restorable(op["path"], k, current.get(k))
+                               for k in body if k in current}
 
         # Written before the request: if the answer is lost, undo still knows.
         plan["done"].append(entry)
