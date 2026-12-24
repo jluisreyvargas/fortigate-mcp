@@ -196,6 +196,35 @@ def api_user_commands(
     return lines
 
 
+def create_api_user(shell, api_user: str, commands: list[str], password: str) -> None:
+    """Create the api-user, clearing a half-made one left by an interrupted run."""
+    try:
+        run_block(shell, commands, password=password)
+    except RuntimeError as e:
+        if "temporary entry with the same name" not in str(e):
+            raise
+        print(f"      An interrupted run left an unsaved '{api_user}' entry on the FortiGate.")
+        if not confirm("      Delete that temporary entry and create it again?"):
+            raise
+        run_cmd(shell, "abort")  # leave 'config system api-user' without saving
+        run_cmd(
+            shell, f"diagnose sys cmdb force-delete-temp system.api-user {api_user}",
+            password=password,
+        )
+        run_block(shell, commands, password=password)
+
+
+def leave_cleanly(shell) -> None:
+    """After an error, drop unsaved edits so no temporary entry is left behind."""
+    try:
+        shell.send("\x03")  # cancels a pending question
+        _read_until_prompt(shell, timeout=3)
+        shell.send("abort\n")
+        _read_until_prompt(shell, timeout=3)
+    except OSError:
+        pass  # connection already gone
+
+
 def generate_key(shell, api_user: str, password: str | None = None) -> str:
     out = run_cmd(shell, f"execute api-user generate-key {api_user}", password=password)
     m = re.search(r"New API key:\s*(\S+)", out)
@@ -330,8 +359,11 @@ def main() -> None:
               + ") ...")
         if not args.trusthost:
             print("      WARNING: without --trusthost the token can be used from any IP.")
-        run_block(shell, api_user_commands(
-            args.api_user, args.profile, vdom, args.trusthost), password=password)
+        create_api_user(
+            shell, args.api_user,
+            api_user_commands(args.api_user, args.profile, vdom, args.trusthost),
+            password,
+        )
 
         print("[5/6] Generating API token ...")
         token = generate_key(shell, args.api_user, password=password)
@@ -339,7 +371,8 @@ def main() -> None:
         if multi_vdom:
             run_cmd(shell, "end")
     except RuntimeError as e:
-        sys.exit(f"\nERROR: {e}\n\nNo token was saved. It is safe to run this command again.")
+        leave_cleanly(shell)
+        sys.exit(f"\nERROR: {e}\n\nNo token was saved.")
     finally:
         ssh.close()
         del password

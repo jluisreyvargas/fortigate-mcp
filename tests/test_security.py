@@ -120,12 +120,15 @@ class FakeCLI(paramiko.ServerInterface):
 @pytest.fixture
 def ssh_server(request):
     # What the CLI prints after a correct/incorrect re-authentication.
-    admin_password = getattr(request, "param", "pw")
+    param = getattr(request, "param", "pw")
+    leftover = param == "leftover"
+    admin_password = "pw" if leftover else param
     import socket
     sock = socket.create_server(("127.0.0.1", 0))
     commands = []
 
     def serve():
+        nonlocal leftover
         conn, _ = sock.accept()
         transport = paramiko.Transport(conn)
         transport.add_server_key(paramiko.ECDSAKey.generate())
@@ -142,10 +145,15 @@ def ssh_server(request):
             while "\n" in buf:
                 cmd, buf = buf.split("\n", 1)
                 commands.append(cmd)
-                depth += {"config": 1, "end": -1}.get(cmd.split(" ")[0], 0)
+                depth += {"config": 1, "end": -1, "abort": -1}.get(cmd.split(" ")[0], 0)
                 out = cmd + "\r\n"
                 if cmd == "get system status":
                     out += "Version: FortiGate-60F v8.0.3,build0253\r\nVirtual domain configuration: disable\r\n"
+                if cmd.startswith("diagnose sys cmdb force-delete-temp"):
+                    leftover = False
+                if cmd == 'edit "mcp-api"' and leftover:  # as printed by 8.0.3
+                    out += ("A temporary entry with the same name already exists.\r\n"
+                            "Invalid table entry name 'mcp-api'!\r\nCommand fail. Return code 1\r\n")
                 if cmd.startswith("set vdom"):  # real 60F on 8.0.3 without VDOMs
                     out += "\r\ncommand parse error before 'vdom'\r\nCommand fail. Return code -61\r\n"
                 if (cmd == "next" and "config system api-user" in commands and depth == 1) \
@@ -202,6 +210,15 @@ def test_bootstrap_stops_if_reauthentication_is_rejected(monkeypatch, tmp_path, 
         run_bootstrap(monkeypatch, tmp_path, (ssh_server[0], server[0]))
     assert "pw" not in str(e.value).split()
     assert not (tmp_path / ".fortigate-mcp" / "config.yaml").exists()
+
+
+@pytest.mark.parametrize("ssh_server", ["leftover"], indirect=True)
+def test_bootstrap_recovers_from_an_interrupted_run(monkeypatch, tmp_path, ssh_server, server):
+    run_bootstrap(monkeypatch, tmp_path, (ssh_server[0], server[0]))
+    cmds = ssh_server[1]
+    i = cmds.index("diagnose sys cmdb force-delete-temp system.api-user mcp-api")
+    assert cmds[i - 1] == "abort" and cmds[i + 1] == "config system api-user"
+    assert (tmp_path / ".fortigate-mcp" / "config.yaml").exists()
 
 
 def test_reauth_prompt_detection():
