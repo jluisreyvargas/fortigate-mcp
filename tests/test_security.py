@@ -118,7 +118,9 @@ class FakeCLI(paramiko.ServerInterface):
 
 
 @pytest.fixture
-def ssh_server():
+def ssh_server(request):
+    # What the CLI prints after a correct/incorrect re-authentication.
+    admin_password = getattr(request, "param", "pw")
     import socket
     sock = socket.create_server(("127.0.0.1", 0))
     commands = []
@@ -134,17 +136,30 @@ def ssh_server():
             return
         cli.shell.wait(5)
         chan.send("FG-A # ")
-        buf = ""
+        buf, depth = "", 0
         while data := chan.recv(1024):
             buf += data.decode()
             while "\n" in buf:
                 cmd, buf = buf.split("\n", 1)
                 commands.append(cmd)
+                depth += {"config": 1, "end": -1}.get(cmd.split(" ")[0], 0)
                 out = cmd + "\r\n"
                 if cmd == "get system status":
                     out += "Version: FortiGate-60F v8.0.3,build0253\r\nVirtual domain configuration: disable\r\n"
                 if cmd.startswith("set vdom"):  # real 60F on 8.0.3 without VDOMs
                     out += "\r\ncommand parse error before 'vdom'\r\nCommand fail. Return code -61\r\n"
+                if (cmd == "next" and "config system api-user" in commands and depth == 1) \
+                        or cmd.startswith("execute api-user"):
+                    # FortiOS 7.6.5+ confirms the administrator's identity.
+                    chan.send(out + "Please enter current administrator password: ")
+                    out = ""
+                    while "\n" not in buf:
+                        buf += chan.recv(1024).decode()
+                    typed, buf = buf.split("\n", 1)
+                    if typed != admin_password:
+                        chan.send("\r\nPlease enter current administrator password: ")
+                        continue
+                    out = "\r\n"
                 if cmd.startswith("execute api-user"):
                     out += "New API key: tok123\r\n"
                 chan.send(out + "FG-A # ")
@@ -179,6 +194,19 @@ def test_bootstrap_end_to_end(monkeypatch, tmp_path, ssh_server, server, capsys)
     out = capsys.readouterr().out
     assert "OK" in out and "tok123" not in out
     assert server[2] == ["Bearer tok123"]
+
+
+@pytest.mark.parametrize("ssh_server", ["different"], indirect=True)
+def test_bootstrap_stops_if_reauthentication_is_rejected(monkeypatch, tmp_path, ssh_server, server):
+    with pytest.raises(SystemExit, match="rejected the admin password") as e:
+        run_bootstrap(monkeypatch, tmp_path, (ssh_server[0], server[0]))
+    assert "pw" not in str(e.value).split()
+    assert not (tmp_path / ".fortigate-mcp" / "config.yaml").exists()
+
+
+def test_reauth_prompt_detection():
+    assert bootstrap.REAUTH_RE.search("next\r\nPlease enter current administrator password: ")
+    assert not bootstrap.REAUTH_RE.search("set password x\r\nFG-A (admin) # ")
 
 
 def test_bootstrap_rejected_certificate_changes_nothing(monkeypatch, tmp_path, ssh_server, server):

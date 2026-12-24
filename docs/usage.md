@@ -69,7 +69,9 @@ You will be prompted for the SSH password. The tool then:
 5. Verifies the token against the REST API
 6. Saves the device to the config file
 
-The SSH password is used only for this session and never written anywhere.
+The SSH password is used only for this session and never written anywhere. From
+FortiOS 7.6.5 on, the FortiGate asks for it again when saving the api-user; the
+tool answers with the password you already typed.
 
 All options:
 

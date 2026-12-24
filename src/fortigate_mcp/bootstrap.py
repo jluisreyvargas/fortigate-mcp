@@ -28,9 +28,13 @@ from .tls import build_verify, fetch_certificate, fingerprint
 PROMPT_RE = re.compile(r"[#$] $")
 MORE_MARKER = "--More--"
 ERROR_RE = re.compile(
-    r"command fail|command parse error|unknown action|entry not found|node_check_object fail",
+    r"command fail|command parse error|unknown action|entry not found|node_check_object fail"
+    r"|(?:incorrect|invalid|wrong) password|password is incorrect|permission denied",
     re.I,
 )
+# FortiOS 7.6.5+ asks for the admin's own password again when an administrator
+# or api-user is saved ("Please enter current administrator password:").
+REAUTH_RE = re.compile(r"(?:^|\n)[^\n]*\b(?:enter|confirm)\b[^\n]*\bpassword\b[^\n]*:\s*$", re.I)
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,35}")
 
 
@@ -98,25 +102,43 @@ def _read_until_prompt(shell, timeout: float = 15.0) -> str:
                 shell.send(" ")
                 buf = buf.replace(MORE_MARKER, "")
                 continue
-            if PROMPT_RE.search(buf):
+            if PROMPT_RE.search(buf) or REAUTH_RE.search(buf):
                 return buf
         else:
             time.sleep(0.1)
     return buf  # timed out — return what we have, caller decides
 
 
-def run_cmd(shell, cmd: str, timeout: float = 15.0) -> str:
+def _mask(text: str) -> str:
+    """Hide anything that could be an API key."""
+    return re.sub(r"[A-Za-z0-9]{20,}", "****", text)
+
+
+def run_cmd(shell, cmd: str, timeout: float = 15.0, password: str | None = None) -> str:
+    """Run one CLI command. `password` is only used to answer FortiOS when it
+    asks the administrator to confirm their identity, and only once."""
     shell.send(cmd + "\n")
     out = _read_until_prompt(shell, timeout=timeout)
+    if REAUTH_RE.search(out):
+        if password is None:
+            raise RuntimeError(f"The FortiGate asked for a password after: {cmd}")
+        shell.send(password + "\n")
+        answer = _read_until_prompt(shell, timeout=timeout).replace(password, "****")
+        if REAUTH_RE.search(answer):
+            raise RuntimeError(f"The FortiGate rejected the admin password after: {cmd}")
+        out += answer
     if not PROMPT_RE.search(out):
-        raise RuntimeError(f"Timed out waiting for the FortiGate after: {cmd}")
+        last = _mask(out.strip().splitlines()[-1]) if out.strip() else "(nothing)"
+        raise RuntimeError(
+            f"Timed out waiting for the FortiGate after: {cmd}\n  Last line received: {last}"
+        )
     if ERROR_RE.search(out):
-        raise RuntimeError(f"Command failed on the FortiGate:\n  {cmd}\n{out}")
+        raise RuntimeError(f"Command failed on the FortiGate:\n  {cmd}\n{_mask(out)}")
     return out
 
 
-def run_block(shell, lines: list[str]) -> str:
-    return "".join(run_cmd(shell, line) for line in lines)
+def run_block(shell, lines: list[str], password: str | None = None) -> str:
+    return "".join(run_cmd(shell, line, password=password) for line in lines)
 
 
 # ----------------------------------------------------------------------
@@ -174,14 +196,13 @@ def api_user_commands(
     return lines
 
 
-def generate_key(shell, api_user: str) -> str:
-    out = run_cmd(shell, f"execute api-user generate-key {api_user}")
+def generate_key(shell, api_user: str, password: str | None = None) -> str:
+    out = run_cmd(shell, f"execute api-user generate-key {api_user}", password=password)
     m = re.search(r"New API key:\s*(\S+)", out)
     if not m:
-        # Do not print the output: it may contain the key in another format.
         raise RuntimeError(
             "No token found in the generate-key output. Create it by hand "
-            "(docs/usage.md, option B)."
+            f"(docs/usage.md, option B).\n{_mask(out)}"
         )
     return m.group(1)
 
@@ -309,10 +330,11 @@ def main() -> None:
               + ") ...")
         if not args.trusthost:
             print("      WARNING: without --trusthost the token can be used from any IP.")
-        run_block(shell, api_user_commands(args.api_user, args.profile, vdom, args.trusthost))
+        run_block(shell, api_user_commands(
+            args.api_user, args.profile, vdom, args.trusthost), password=password)
 
         print("[5/6] Generating API token ...")
-        token = generate_key(shell, args.api_user)
+        token = generate_key(shell, args.api_user, password=password)
 
         if multi_vdom:
             run_cmd(shell, "end")
