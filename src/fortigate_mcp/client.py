@@ -15,6 +15,15 @@ class FortiOSError(ToolError):
     As a ToolError it reaches the model as is, without a traceback in the logs.
     """
 
+    # True when the request may have been carried out although it failed.
+    uncertain = False
+
+
+def _lost(message: str) -> FortiOSError:
+    error = FortiOSError(message)
+    error.uncertain = True
+    return error
+
 
 class EndpointNotFound(FortiOSError):
     """The endpoint does not exist on this FortiOS version/model."""
@@ -47,7 +56,7 @@ class FortiGateClient:
         await self._http.aclose()
 
     # ------------------------------------------------------------------
-    async def _request(
+    async def request(
         self,
         method: str,
         path: str,
@@ -74,10 +83,10 @@ class FortiGateClient:
                 f"certificate, pinned_cert/ca_cert in the config ({e})"
             ) from e
         except httpx.TimeoutException as e:
-            raise FortiOSError(f"Timeout connecting to {self.cfg.host}:{self.cfg.port}") from e
+            raise _lost(f"Timeout connecting to {self.cfg.host}:{self.cfg.port}") from e
 
         except httpx.TransportError as e:
-            raise FortiOSError(
+            raise _lost(
                 f"Connection to {self.cfg.host}:{self.cfg.port} failed ({e})"
             ) from e
 
@@ -124,17 +133,17 @@ class FortiGateClient:
 
     # ------------------------------------------------------------------
     async def monitor(self, path: str, vdom: str | None = None, **params):
-        data = await self._request("GET", f"monitor/{path}", params=params, vdom=vdom)
+        data = await self.request("GET", f"monitor/{path}", params=params, vdom=vdom)
         return data.get("results", data) if isinstance(data, dict) else data
 
     async def cmdb_get(self, path: str, vdom: str | None = None, **params):
-        data = await self._request("GET", f"cmdb/{path}", params=params, vdom=vdom)
+        data = await self.request("GET", f"cmdb/{path}", params=params, vdom=vdom)
         return data.get("results", data) if isinstance(data, dict) else data
 
     async def identify(self) -> None:
         """Make sure version and serial are known."""
         if self.version is None:
-            await self._request("GET", "monitor/system/status")
+            await self.request("GET", "monitor/system/status")
 
 
 class DeviceRegistry:

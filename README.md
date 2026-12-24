@@ -16,7 +16,7 @@ SSH credentials are never stored.
 
 ## Features
 
-**Phase 1 — read-only (current):**
+**Tools for the model** (none of them can modify the FortiGate):
 
 | Tool | What it does |
 |---|---|
@@ -29,21 +29,28 @@ SSH credentials are never stored.
 | `list_services` | Custom service objects |
 | `get_vpn_status` | IPsec tunnel status (plus SSL VPN where the model still has it) |
 | `search_sessions` | Session table search with src/dst/port filters |
+| `plan_config` | Prepares a change from a CLI block and shows the difference. Does **not** apply it |
 
 Lists are paged (`start`/`limit`, with `next_start` when there is more), searchable
 (`search`) and capped by `max_response_chars`, so they fit in a small local model's
 context.
 
 **Roadmap:**
-- Phase 2 — guarded write operations (create/update policies and objects,
-  block an IP) with a `read_only` kill-switch and dry-run support
-- Phase 3 — analysis tools (unused policies, shadowed rules, config audit)
+- Analysis tools (unused policies, shadowed rules, config audit)
 - Optional SSH transport for `diagnose`/`execute` commands not exposed by REST
+
+## Changing the configuration
+
+The model can only *prepare* a change (`plan_config`). A person reviews and
+applies it in a terminal with `fortigate-mcp-apply`, which uses a separate write
+token, checks every change, refuses to touch the management interface and can
+undo a whole plan. See **[docs/cambios.md](docs/cambios.md)** (in Spanish).
 
 ## FortiOS version support
 
-Targets **FortiOS 7.0 – 8.0**, with best-effort support for **6.4**. Support for
-8.0 is covered by tests against a simulated device, not yet by a real one.
+Targets **FortiOS 7.0 – 8.0**, with best-effort support for **6.4**. Reading
+has been tried on a FortiGate 60F with 8.0.3; writing, so far, only on a
+simulated device.
 Versions below 6.4 are rejected (end-of-life). The device version is detected
 automatically from API responses; per-version differences live in one place
 (`src/fortigate_mcp/quirks.py`).

@@ -180,7 +180,7 @@ def test_search_and_null_arguments():
 def test_read_only_blocks_writes():
     client = DeviceRegistry(Config(devices={"a": DeviceConfig("a", "h", "t")})).get()
     with pytest.raises(FortiOSError, match="read-only"):
-        asyncio.run(client._request("POST", "cmdb/firewall/address", json={}))
+        asyncio.run(client.request("POST", "cmdb/firewall/address", json={}))
 
 
 def test_device_names_are_in_the_schema():
@@ -190,7 +190,7 @@ def test_device_names_are_in_the_schema():
         async with Client(create_server(config)) as c:
             return await c.list_tools()
     tools = asyncio.run(run())
-    assert len(tools) == 9
+    assert len(tools) == 10
     assert all("fg-a, fg-b" in json.dumps(t.model_dump(mode="json")) for t in tools)
 
 

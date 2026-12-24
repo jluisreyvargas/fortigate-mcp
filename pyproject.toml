@@ -17,6 +17,7 @@ dev = ["pytest>=8", "cryptography>=42"]
 
 [project.scripts]
 fortigate-mcp = "fortigate_mcp.server:main"
+fortigate-mcp-apply = "fortigate_mcp.apply:main"
 fortigate-mcp-bootstrap = "fortigate_mcp.bootstrap:main"
 
 [build-system]

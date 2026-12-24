@@ -11,3 +11,5 @@ build/
 .env
 certs/
 known_hosts
+write-tokens.yaml
+plans/

@@ -7,10 +7,12 @@ from fastmcp import FastMCP
 
 from .client import DeviceRegistry
 from .config import Config, ConfigError, load_config
-from .tools import monitor
+from .tools import monitor, plan
 
 INSTRUCTIONS = """\
-Read-only access to FortiGate firewalls through the FortiOS REST API.
+Read access to FortiGate firewalls through the FortiOS REST API.
+- To change something, use plan_config. It never applies anything: give the user
+  the command it returns, and never say that a change is done.
 - Query before stating anything; never invent values.
 - Lists are paged. If the answer has 'next_start', it is incomplete: call again
   with that 'start', or narrow it with 'search'.
@@ -24,6 +26,7 @@ def create_server(config: Config | None = None) -> FastMCP:
     registry = DeviceRegistry(config)
     mcp = FastMCP("fortigate-mcp", instructions=INSTRUCTIONS)
     monitor.register(mcp, registry)
+    plan.register(mcp, registry)
     return mcp
 
 
